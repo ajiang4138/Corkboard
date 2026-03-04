@@ -1,4 +1,6 @@
+import hashlib
 import sqlite3
+import zlib
 from pathlib import Path
 
 VCS_DIR_NAME = ".myvcs"
@@ -66,7 +68,66 @@ def init_repo(target_directory: str) -> str:
     
     return f"Initialized empty VCS repository in {vcs_path}"
 
+def read_and_hash_file(file_path: str) -> tuple[str, bytes]:
+    """
+    Reads the content of a file, computes its SHA-1 hash, and compresses the content.
+    
+    args:
+        file_path (str): The path to the file to be read and hashed.
+    returns:
+        tuple[str, bytes]: A tuple containing the SHA-1 hash of the file content and the compressed content.
+    """
+    
+    target_file = Path(file_path)
+    
+    with open(target_file, "rb") as f:
+        content = f.read()
+        
+    file_hash = hashlib.sha1(content).hexdigest()
+    
+    return file_hash, content
 
+def store_blob(repo_path: str, file_hash: str, content: bytes) -> str:
+    """
+    Stores the compressed content of a file in the VCS repository under the blobs directory.
+
+    Args:
+        repo_path (str): The path to the VCS repository.
+        file_hash (str): The SHA-1 hash of the file content.
+        content (bytes): The original content of the file to be stored.
+        
+    returns:
+        str: file_hash: The SHA-1 hash of the file content, which serves as the identifier for the blob in the repository.
+    """
+    
+    repo_base = Path(repo_path)
+    vcs_path = repo_base / VCS_DIR_NAME
+    db_path = vcs_path / "index.db"
+    objects_dir = vcs_path / "objects"
+    
+    compressed_content = zlib.compress(content)
+    size_bytes = len(content)
+    
+    blob_path = objects_dir / file_hash
+    
+    if not blob_path.exists():
+        objects_dir.mkdir(exist_ok=True)
+        with open(blob_path, "wb") as f:
+            f.write(compressed_content)
+    
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+        INSERT OR IGNORE INTO blobs (hash, size_bytes, compression_type)
+        VALUES (?, ?, ?)
+    ''', (file_hash, size_bytes, "zlib"))
+    
+    conn.commit()
+    conn.close()
+    
+    return file_hash
+    
 
 if __name__ == "__main__":
     print(init_repo("."))
