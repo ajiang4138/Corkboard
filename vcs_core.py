@@ -3,9 +3,9 @@ import sqlite3
 import zlib
 from pathlib import Path
 
-VCS_DIR_NAME = ".myvcs"
-
 # TODO: let users choose directory to store vcs data, default to .myvcs in current directory
+VCS_DIR_NAME = ".corkboard"
+
 def init_repo(target_directory: str) -> str:
     """
     Initializes a new VCS repository in the specified target directory.
@@ -27,6 +27,7 @@ def init_repo(target_directory: str) -> str:
     # no parents, exist check above
     vcs_path.mkdir()
     (vcs_path / "commits").mkdir()
+    (vcs_path / "objects").mkdir()
     
     # database setup
     db_path = vcs_path / "index.db"
@@ -70,12 +71,12 @@ def init_repo(target_directory: str) -> str:
 
 def read_and_hash_file(file_path: str) -> tuple[str, bytes]:
     """
-    Reads the content of a file, computes its SHA-1 hash, and compresses the content.
+    Reads the content of a file, computes its Blake2b hash, and compresses the content.
     
     args:
         file_path (str): The path to the file to be read and hashed.
     returns:
-        tuple[str, bytes]: A tuple containing the SHA-1 hash of the file content and the compressed content.
+        tuple[str, bytes]: A tuple containing the Blake2b hash of the file content and the compressed content.
     """
     
     target_file = Path(file_path)
@@ -83,7 +84,7 @@ def read_and_hash_file(file_path: str) -> tuple[str, bytes]:
     with open(target_file, "rb") as f:
         content = f.read()
         
-    file_hash = hashlib.sha1(content).hexdigest()
+    file_hash = hashlib.blake2b(content).hexdigest()
     
     return file_hash, content
 
@@ -93,14 +94,14 @@ def store_blob(repo_path: str, file_hash: str, content: bytes) -> str:
 
     Args:
         repo_path (str): The path to the VCS repository.
-        file_hash (str): The SHA-1 hash of the file content.
+        file_hash (str): The Blake2b hash of the file content.
         content (bytes): The original content of the file to be stored.
         
     returns:
-        str: file_hash: The SHA-1 hash of the file content, which serves as the identifier for the blob in the repository.
+        str: file_hash: The Blake2b hash of the file content, which serves as the identifier for the blob in the repository.
     """
     
-    repo_base = Path(repo_path)
+    repo_base = Path(repo_path).resolve()
     vcs_path = repo_base / VCS_DIR_NAME
     db_path = vcs_path / "index.db"
     objects_dir = vcs_path / "objects"
@@ -130,4 +131,16 @@ def store_blob(repo_path: str, file_hash: str, content: bytes) -> str:
     
 
 if __name__ == "__main__":
+    
+    # TESTING
     print(init_repo("."))
+    
+    test_file = Path("test_files/test_script.py")
+    
+    # 2. Extract the hash and data
+    my_hash, my_data = read_and_hash_file(test_file)
+    print(f"Calculated Hash: {my_hash}")
+    
+    # 3. Store the blob using the extracted data
+    store_blob(".", my_hash, my_data)
+    print("Blob successfully stored in the database and objects folder.")
