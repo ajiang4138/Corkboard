@@ -1,4 +1,3 @@
-import hashlib
 import sqlite3
 import zlib
 from pathlib import Path
@@ -52,7 +51,6 @@ def get_blob_data(repo_path: str, file_hash: str) -> bytes:
     else:
         original_content = compressed_content
     
-    print("path:", blob_path)
     return original_content
 
 def read_blob(repo_path: str, file_hash: str):

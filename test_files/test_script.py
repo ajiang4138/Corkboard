@@ -1,5 +1,6 @@
 import sys
 
+
 class ArrayReader:
     def __init__(self, arr):
         self.arr = arr
@@ -114,3 +115,4 @@ def run_tests():
 
 if __name__ == "__main__":
     run_tests()
+    print("All tests completed.")

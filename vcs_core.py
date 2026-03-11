@@ -3,7 +3,6 @@ import sqlite3
 import zlib
 from pathlib import Path
 
-# TODO: let users choose directory to store vcs data, default to .myvcs in current directory
 VCS_DIR_NAME = ".corkboard"
 
 def init_repo(target_directory: str) -> str:
@@ -23,11 +22,11 @@ def init_repo(target_directory: str) -> str:
     # check if the target directory exists, prevents overwriting
     if vcs_path.exists():
         return f"Repository already exists in {base_path}"
-    
-    # no parents, exist check above
-    vcs_path.mkdir()
-    (vcs_path / "commits").mkdir()
-    (vcs_path / "objects").mkdir()
+
+    # create directory
+    vcs_path.mkdir(parents=True, exist_ok=True)
+    (vcs_path / "commits").mkdir(parents=True, exist_ok=True)
+    (vcs_path / "objects").mkdir(parents=True, exist_ok=True)
     
     # database setup
     db_path = vcs_path / "index.db"
@@ -71,12 +70,12 @@ def init_repo(target_directory: str) -> str:
 
 def read_and_hash_file(file_path: str) -> tuple[str, bytes]:
     """
-    Reads the content of a file, computes its Blake2b hash, and compresses the content.
+    Reads the content of a file and computes its Blake2b hash.
     
     args:
         file_path (str): The path to the file to be read and hashed.
     returns:
-        tuple[str, bytes]: A tuple containing the Blake2b hash of the file content and the compressed content.
+        tuple[str, bytes]: A tuple containing the Blake2b hash of the file content and the raw content bytes.
     """
     
     target_file = Path(file_path)
@@ -128,19 +127,63 @@ def store_blob(repo_path: str, file_hash: str, content: bytes) -> str:
     conn.close()
     
     return file_hash
-    
 
-if __name__ == "__main__":
-    
-    # TESTING
-    print(init_repo("."))
-    
-    test_file = Path("test_files/test_script.py")
-    
-    # 2. Extract the hash and data
-    my_hash, my_data = read_and_hash_file(test_file)
-    print(f"Calculated Hash: {my_hash}")
-    
-    # 3. Store the blob using the extracted data
-    store_blob(".", my_hash, my_data)
-    print("Blob successfully stored in the database and objects folder.")
+
+def prune_unreferenced_blobs(repo_path: str, delete_files: bool = True) -> list[str]:
+    """
+    Finds and removes blobs that are not referenced by any commit/tree.
+
+    Args:
+        repo_path (str): Path to the repository root.
+        delete_files (bool): If True, also remove the physical files under objects/.
+
+    Returns:
+        list[str]: List of blob hashes that were removed from the database.
+    """
+
+    repo_base = Path(repo_path).resolve()
+    vcs_path = repo_base / VCS_DIR_NAME
+    db_path = vcs_path / "index.db"
+    objects_dir = vcs_path / "objects"
+
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    orphan_hashes: list[str] = []
+
+    try:
+        # Ensure foreign keys are enforced if used elsewhere
+        cursor.execute("PRAGMA foreign_keys = ON")
+        # Use an exclusive transaction to prevent concurrent modifications during pruning
+        cursor.execute("BEGIN EXCLUSIVE")
+
+        # Find blobs not referenced by any tree entry
+        cursor.execute(
+            "SELECT hash FROM blobs WHERE hash NOT IN (SELECT blob_hash FROM tree)"
+        )
+        rows = cursor.fetchall()
+        orphan_hashes = [r[0] for r in rows]
+
+        if not orphan_hashes:
+            conn.commit()
+            return []
+
+        # Remove DB rows for these orphans inside the transaction
+        cursor.executemany("DELETE FROM blobs WHERE hash = ?", ((h,) for h in orphan_hashes))
+        conn.commit()
+
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    # Optionally remove the physical files after DB changes
+    if delete_files:
+        for h in orphan_hashes:
+            try:
+                path = objects_dir / h
+                path.unlink()
+            except FileNotFoundError:
+                pass
+
+    return orphan_hashes
