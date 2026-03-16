@@ -1,0 +1,384 @@
+import hashlib
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from vcs_core import VCS_DIR_NAME
+from vcs_utils import read_and_hash_file, store_blob
+
+
+def get_head_commit_id(repo_path: str) -> str | None:
+    """
+    Return the most recent commit ID, or None if no commits exist yet.
+    """
+    
+    repo_base = Path(repo_path).resolve()
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+    
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT id FROM commits
+            ORDER BY timestamp DESC, rowid DESC
+            LIMIT 1
+        ''')
+        
+        row = cursor.fetchone()
+    
+    return row[0] if row else None
+
+def get_head_snapshot(repo_path: str) -> dict[str, str]:
+    """
+    Return the latest committed snapshot as:
+        {file_path: blob_hash}
+    """
+    
+    head_commit_id = get_head_commit_id(repo_path)
+    
+    if head_commit_id is None:
+        return {}
+    
+    repo_base = Path(repo_path).resolve()
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+    
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT file_path, blob_hash FROM tree
+            WHERE commit_id = ?
+        ''', (head_commit_id,))
+        
+        rows = cursor.fetchall()
+    
+    return {file_path: blob_hash for file_path, blob_hash in rows}
+
+def get_staging_entries(repo_path: str) -> dict[str, tuple[str | None, str]]:
+    """
+    Return staging rows as:
+        [(file_path, blob_hash, status), ...]
+    """
+    
+    repo_base = Path(repo_path).resolve()
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+    
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT file_path, blob_hash, status FROM staging
+        ''')
+        
+        rows = cursor.fetchall()
+    
+    return {file_path: (blob_hash, status) for file_path, blob_hash, status in rows}
+
+
+def build_index_snapshot(
+    head_snapshot: dict[str, str],
+    staging_entries: dict[str, tuple[str | None, str]]
+) -> dict[str, str]:
+    index_snapshot = dict(head_snapshot)
+
+    for file_path, (blob_hash, status) in staging_entries.items():
+        if status == "deleted":
+            index_snapshot.pop(file_path, None)
+        else:
+            if blob_hash is None:
+                raise ValueError(
+                    f"Staged entry for {file_path} has status '{status}' but no blob hash"
+                )
+            index_snapshot[file_path] = blob_hash
+
+    return index_snapshot
+
+def get_working_snapshot(repo_path: str) -> dict[str, str]:
+    """
+    Walk the working directory and return:
+        {relative_file_path: current_blob_hash}
+
+    Skips anything inside .corkboard.
+    """
+    
+    repo_base = Path(repo_path).resolve()
+    snapshot = dict[str, str]()
+    
+    for path in repo_base.rglob('*'):
+        if not path.is_file():
+            continue
+    
+        if VCS_DIR_NAME in path.parts:
+            continue
+        
+        relative_path = path.relative_to(repo_base).as_posix()
+        file_hash, _ = read_and_hash_file(str(path))
+        
+        snapshot[relative_path] = file_hash
+    
+    return snapshot
+
+def get_status(repo_path: str) -> dict[str, str]:
+    """
+    Compute repository status by comparing:
+
+    - HEAD vs INDEX   -> staged changes
+    - INDEX vs WORKTREE -> unstaged changes
+    - WORKTREE vs INDEX -> untracked files
+
+    Returns:
+        {
+            "staged": [(kind, path), ...],
+            "unstaged": [(kind, path), ...],
+            "untracked": [path, ...]
+        }
+    """
+    
+    head_snapshot = get_head_snapshot(repo_path)
+    staging_entries = get_staging_entries(repo_path)
+    index_snapshot = build_index_snapshot(head_snapshot, staging_entries)
+    working_snapshot = get_working_snapshot(repo_path)
+    
+    staged: list[tuple[str, str]] = []
+    unstaged: list[tuple[str, str]] = []
+    untracked: list[str] = []
+    
+    # Check staged changes (HEAD vs INDEX)
+    all_head_index_paths = set(head_snapshot) | set(index_snapshot)
+    
+    for path in sorted(all_head_index_paths):
+        in_head = path in head_snapshot
+        in_index = path in index_snapshot
+        
+        if not in_head and in_index:
+            staged.append(('new file', path))
+        elif in_head and not in_index:
+            staged.append(('deleted', path))
+        elif in_head and in_index and head_snapshot[path] != index_snapshot[path]:
+            staged.append(('modified', path))
+            
+    # check unstaged changes (INDEX vs WORKTREE)
+    all_index_working_paths = set(index_snapshot) | set(working_snapshot)
+    
+    for path in sorted(all_index_working_paths):
+        in_index = path in index_snapshot
+        in_working = path in working_snapshot
+        
+        if not in_index and in_working:
+            untracked.append(path)
+        elif in_index and not in_working:
+            unstaged.append(('deleted', path))
+        elif in_index and in_working and index_snapshot[path] != working_snapshot[path]:
+            unstaged.append(('modified', path))
+            
+    return {
+        "staged": staged,
+        "unstaged": unstaged,
+        "untracked": untracked
+    }
+    
+def add_file(repo_path: str, file_path: str) -> str:
+    """
+    Stage a file for the next commit.
+
+    This reads the file from the working directory, hashes its current content,
+    stores the corresponding blob in the object store, and records the staged
+    version in the staging table.
+
+    Args:
+        repo_path: Path to the repository root.
+        file_path: Path to the file relative to the repository root.
+
+    Returns:
+        A human-readable message describing the staged file.
+    """
+    repo_base = Path(repo_path).resolve()
+    abs_file_path = (repo_base / file_path).resolve()
+
+    if not abs_file_path.exists():
+        raise FileNotFoundError(f"File not found: {file_path}")
+
+    if not abs_file_path.is_file():
+        raise ValueError(f"Not a regular file: {file_path}")
+
+    if VCS_DIR_NAME in abs_file_path.parts:
+        raise ValueError("Cannot stage files inside .corkboard")
+
+    try:
+        rel_path = abs_file_path.relative_to(repo_base).as_posix()
+    except ValueError:
+        raise ValueError(f"File '{file_path}' is outside the repository")
+
+    file_hash, content = read_and_hash_file(str(abs_file_path))
+    store_blob(repo_path, file_hash, content)
+
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO staging (file_path, blob_hash, status)
+            VALUES (?, ?, ?)
+            ON CONFLICT(file_path) DO UPDATE SET
+                blob_hash = excluded.blob_hash,
+                status = excluded.status
+        """, (rel_path, file_hash, "tracked"))
+        conn.commit()
+
+    return f"Staged {rel_path}"
+
+def add_files(repo_path: str, file_paths: list[str]) -> list[str]:
+    """
+    Stage multiple files for the next commit.
+
+    Args:
+        repo_path: Path to the repository root.
+        file_paths: List of file paths relative to the repository root.
+
+    Returns:
+        A list of human-readable messages describing the staged files.
+    """
+    return [add_file(repo_path, path) for path in file_paths]
+
+def reset_file(repo_path: str, file_path: str) -> str:
+    """
+    Unstage a file while keeping its working directory contents unchanged.
+
+    This removes the file's entry from the staging table. The effective index
+    then falls back to whatever exists in HEAD for that path.
+
+    Args:
+        repo_path: Path to the repository root.
+        file_path: Path to the file relative to the repository root.
+
+    Returns:
+        A human-readable status message.
+    """
+    repo_base = Path(repo_path).resolve()
+    abs_path = (repo_base / file_path).resolve()
+
+    try:
+        rel_path = abs_path.relative_to(repo_base).as_posix()
+    except ValueError:
+        raise ValueError(f"File '{file_path}' is outside the repository")
+
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+
+        cursor.execute(
+            "SELECT 1 FROM staging WHERE file_path = ?",
+            (rel_path,)
+        )
+        exists = cursor.fetchone()
+
+        if not exists:
+            return f"No staged changes to reset for {rel_path}"
+
+        cursor.execute(
+            "DELETE FROM staging WHERE file_path = ?",
+            (rel_path,)
+        )
+        conn.commit()
+
+    return f"Unstaged {rel_path}"
+
+def reset_files(repo_path: str, file_paths: list[str]) -> list[str]:
+    """
+    Unstage multiple files while keeping their working directory contents unchanged.
+
+    Args:
+        repo_path: Path to the repository root.
+        file_paths: List of file paths relative to the repository root.
+
+    Returns:
+        A list of human-readable status messages.
+    """
+    return [reset_file(repo_path, path) for path in file_paths]
+
+def commit_staged(repo_path: str, message: str) -> str:
+    """
+    Commit the current staged snapshot as a new commit.
+
+    This creates a new commit row, writes the effective index snapshot into
+    the tree table, and clears the staging area.
+
+    Args:
+        repo_path: Path to the repository root.
+        message: Commit message.
+
+    Returns:
+        The new commit ID.
+
+    Raises:
+        ValueError: If the commit message is empty or there are no staged changes.
+    """
+    
+    if not message or not message.strip():
+        raise ValueError("Commit message cannot be empty")
+    
+    repo_base = Path(repo_path).resolve()
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+    
+    head_commit_id = get_head_commit_id(repo_path)
+    head_snapshot = get_head_snapshot(repo_path)
+    staging_entries = get_staging_entries(repo_path)
+    
+    if not staging_entries:
+        raise ValueError("No staged changes to commit")
+    
+    index_snapshot = build_index_snapshot(head_snapshot, staging_entries)
+    
+    if index_snapshot == head_snapshot:
+        raise ValueError("No changes to commit.")
+    
+    timestamp = datetime.now(timezone.utc).isoformat()
+    
+    commit_material = "\n".join(
+        [
+            f"message: {message.strip()}",
+            f"parent: {head_commit_id or ''}",
+            f"timestamp: {datetime.now(timezone.utc).isoformat()}",
+            *[
+                f"{file_path}:{blob_hash}"
+                for file_path, blob_hash in sorted(index_snapshot.items())
+            ],
+        ]
+    )
+    
+    commit_id = hashlib.blake2b(commit_material.encode('utf-8')).hexdigest()
+    
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        
+        try:
+            cursor.execute("BEGIN")
+
+            cursor.execute(
+                """
+                INSERT INTO commits (id, message, timestamp, parent_id)
+                VALUES (?, ?, ?, ?)
+                """,
+                (commit_id, message.strip(), timestamp, head_commit_id),
+            )
+
+            tree_rows = [
+                (commit_id, file_path, blob_hash)
+                for file_path, blob_hash in sorted(index_snapshot.items())
+            ]
+
+            if tree_rows:
+                cursor.executemany(
+                    """
+                    INSERT INTO tree (commit_id, file_path, blob_hash)
+                    VALUES (?, ?, ?)
+                    """,
+                    tree_rows,
+                )
+
+            cursor.execute("DELETE FROM staging")
+            conn.commit()
+
+        except Exception:
+            conn.rollback()
+            raise
+        
+    return commit_id

@@ -1,65 +1,32 @@
-import sqlite3
-import zlib
-from pathlib import Path
+from vcs_utils import get_blob_data
 
-from vcs_core import VCS_DIR_NAME
-
-
-def get_blob_data(repo_path: str, file_hash: str) -> bytes:
-    """
-    Retrieves and decompresses the content of a blob from the VCS repository using its hash.
-
-    Args:
-        repo_path (str): The path to the VCS repository.
-        file_hash (str): The Blake2b hash of the blob to be retrieved.
-
-    Returns:
-        bytes: The original content of the blob after decompression.
-    """
-    
-    repo_base = Path(repo_path).resolve()
-    vcs_path = repo_base / VCS_DIR_NAME
-    db_path = vcs_path / "index.db"
-    objects_dir = vcs_path / "objects" / file_hash
-    
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    
-    cursor.execute('''
-        SELECT compression_type FROM blobs WHERE hash = ?
-    ''', (file_hash,))
-    
-    result = cursor.fetchone()
-    
-    if not result:
-        raise ValueError(f"Blob with hash {file_hash} not found in database.")
-    
-    compression_type = result[0]
-    blob_path = objects_dir
-    
-    if compression_type != "zlib":
-        raise ValueError(f"Unsupported compression type: {compression_type}")
-    
-    if not blob_path.exists():
-        raise FileNotFoundError(f"Blob file {blob_path} does not exist.")
-    
-    with open(blob_path, "rb") as f:
-        compressed_content = f.read()
-    
-    if compression_type == "zlib":
-        original_content = zlib.decompress(compressed_content)
-    else:
-        original_content = compressed_content
-    
-    return original_content
 
 def read_blob(repo_path: str, file_hash: str):
     """
-    Reads the content of a blob from the VCS repository using its hash.
+    Read a blob from the repository and print its UTF-8 text contents.
+
+    This function retrieves the raw blob bytes using `get_blob_data()`,
+    attempts to decode the result as UTF-8 text, and prints the decoded
+    contents to standard output in a simple formatted block.
+
+    This function is intended for inspection of text-based blobs. It is not
+    suitable for arbitrary binary files unless additional handling is added.
 
     Args:
-        repo_path (str): The path to the VCS repository.
-        file_hash (str): The Blake2b hash of the blob to be read.
+        repo_path (str):
+            Path to the repository root directory containing `.corkboard`.
+        file_hash (str):
+            Blake2b hash identifying the blob to display.
+
+    Returns:
+        None
+
+    Side Effects:
+        - Prints blob contents or an error message to standard output.
+
+    Notes:
+        Any exception raised during blob retrieval or UTF-8 decoding is caught
+        and reported as a printed error message rather than being re-raised.
     """
     
     try:
@@ -78,4 +45,4 @@ if __name__ == "__main__":
     file_hash = input("Enter the Blake2b hash of the blob to read: ")
     
     read_blob(repo_path, file_hash)
-        
+                
