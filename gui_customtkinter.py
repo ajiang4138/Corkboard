@@ -8,8 +8,8 @@ from typing import Optional
 import customtkinter as ctk
 
 from vcs_core import VCS_DIR_NAME, ensure_commit_schema, init_repo
-from vcs_snapshot import (add_file, commit_staged, get_status, reset_file,
-                          restore_commit)
+from vcs_snapshot import (add_file, commit_staged, get_status, remove_file,
+                          reset_file, restore_commit)
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -670,11 +670,17 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             return
 
         path = title
+        subtitle = self.selection_subtitle.cget("text").lower()
+
         try:
             if self.current_change_scope == "staged":
                 message = reset_file(str(self.repo_path), path)
             else:
-                message = add_file(str(self.repo_path), path)
+                if "status: deleted" in subtitle:
+                    message = remove_file(str(self.repo_path), path)
+                else:
+                    message = add_file(str(self.repo_path), path)
+
             self.refresh_status(notify=False)
             messagebox.showinfo("Changes", message)
         except Exception as exc:
@@ -765,12 +771,15 @@ class GitHubDesktopLikeGUI(ctk.CTk):
 
         commit, changes = data
         parent = commit["parent_id"] or "<none>"
+        commit_message = (commit.get("message") or "").strip()
+
         self.commit_detail_title.configure(text=f"{commit['title']}")
         self.commit_meta_label.configure(
             text=(
                 f"Commit: {commit['id'][:12]}\n"
                 f"Timestamp: {commit['timestamp']}\n"
-                f"Parent: {parent[:12] if parent != '<none>' else parent}"
+                f"Parent: {parent[:12] if parent != '<none>' else parent}\n\n"
+                f"Message:\n{commit_message if commit_message else '(no message)'}"
             )
         )
 

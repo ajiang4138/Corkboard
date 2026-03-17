@@ -76,6 +76,14 @@ def build_index_snapshot(
     head_snapshot: dict[str, str],
     staging_entries: dict[str, tuple[str | None, str]]
 ) -> dict[str, str]:
+    """
+    Return the effective staged snapshot by applying staging entries to HEAD.
+
+    Starts from the latest committed snapshot and overlays staged additions,
+    modifications, and deletions. 
+    
+    Deletions remove paths from the result, and all other staged entries replace or insert the path's blob hash.
+    """
     index_snapshot = dict(head_snapshot)
 
     for file_path, (blob_hash, status) in staging_entries.items():
@@ -330,6 +338,40 @@ def reset_files(repo_path: str, file_paths: list[str]) -> list[str]:
         A list of human-readable status messages.
     """
     return [reset_file(repo_path, path) for path in file_paths]
+
+def remove_file(repo_path: str, file_path: str) -> str:
+    """
+    Stage a tracked file deletion for the next commit.
+    """
+    repo_base = Path(repo_path).resolve()
+    abs_path = (repo_base / file_path).resolve()
+
+    try:
+        rel_path = abs_path.relative_to(repo_base).as_posix()
+    except ValueError:
+        raise ValueError(f"File '{file_path}' is outside the repository")
+
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+    head_snapshot = get_head_snapshot(repo_path)
+
+    if rel_path not in head_snapshot:
+        raise ValueError(f"Cannot stage deletion for untracked file: {rel_path}")
+
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO staging (file_path, blob_hash, status)
+            VALUES (?, ?, ?)
+            ON CONFLICT(file_path) DO UPDATE SET
+                blob_hash = excluded.blob_hash,
+                status = excluded.status
+            """,
+            (rel_path, None, "deleted"),
+        )
+        conn.commit()
+
+    return f"Staged deletion of {rel_path}"
 
 def commit_staged(repo_path: str, title: str, message: str = "") -> str:
     """

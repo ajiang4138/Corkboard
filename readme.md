@@ -1,8 +1,13 @@
+# NOTES
+- gui_basetkinter.py is severely outdated. For best results, please use gui_customtkinter.py
+    - If running on personal device, ensure that ```customtkinter``` is installed on your system.
+
 # TODO
 - Implement a `diff` read system to display in the GUI.
 - Implement branching
 - Implement data chunking for larger files.
 - Implement CLI tools
+- Expand on untracked files, so that the system does not interact with items in the untracked list.
 
 # Introduction
 The purpose of Corkboard was to develop a git-like VCS that ran locally on a system, storing project history without needing to upload anything to an external server.
