@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from vcs_core import VCS_DIR_NAME
-from vcs_utils import read_and_hash_file, store_blob
+from vcs_utils import get_blob_data, read_and_hash_file, store_blob
 
 
 def get_head_commit_id(repo_path: str) -> str | None:
@@ -173,6 +173,43 @@ def get_status(repo_path: str) -> dict[str, str]:
         "unstaged": unstaged,
         "untracked": untracked
     }
+    
+def get_commit_snapshot(repo_path: str, commit_id: str) -> dict[str, str]:
+    """
+    Return the full snapshot for a specific commit as:
+        {file_path: blob_hash}
+    """
+    repo_base = Path(repo_path).resolve()
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT file_path, blob_hash
+            FROM tree
+            WHERE commit_id = ?
+            """,
+            (commit_id,)
+        )
+        rows = cursor.fetchall()
+
+    return {file_path: blob_hash for file_path, blob_hash in rows}
+
+def commit_exists(repo_path: str, commit_id: str) -> bool:
+    """
+    Return True if the commit exists in the commits table.
+    """
+    repo_base = Path(repo_path).resolve()
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM commits WHERE id = ?",
+            (commit_id,)
+        )
+        return cursor.fetchone() is not None
     
 def add_file(repo_path: str, file_path: str) -> str:
     """
@@ -382,3 +419,84 @@ def commit_staged(repo_path: str, message: str) -> str:
             raise
         
     return commit_id
+
+def restore_working_tree(
+    repo_path: str,
+    target_snapshot: dict[str, str],
+    current_snapshot: dict[str, str]
+) -> None:
+    """
+    Rewrite tracked files in the working directory to match target_snapshot.
+
+    - Files present in current_snapshot but absent in target_snapshot are deleted.
+    - Files in target_snapshot are restored from blob storage.
+    - Untracked files are left alone.
+    """
+    repo_base = Path(repo_path).resolve()
+
+    # Delete tracked files that should no longer exist
+    files_to_delete = set(current_snapshot) - set(target_snapshot)
+
+    for rel_path in files_to_delete:
+        target_path = repo_base / rel_path
+
+        if target_path.exists() and target_path.is_file():
+            target_path.unlink()
+
+            # Clean up empty directories
+            parent = target_path.parent
+            while parent != repo_base:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
+
+    # Restore tracked files from blobs
+    for rel_path, blob_hash in target_snapshot.items():
+        target_path = repo_base / rel_path
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+
+        content = get_blob_data(repo_path, blob_hash)
+        with open(target_path, "wb") as f:
+            f.write(content)
+
+def restore_commit(repo_path: str, commit_id: str) -> str:
+    """
+    Restore the working directory to match a specific commit snapshot.
+
+    This does not delete commit history. It rewrites tracked files in the
+    working directory to match the target commit and clears the staging area.
+    Untracked files are preserved.
+
+    Args:
+        repo_path: Path to the repository root.
+        commit_id: The commit ID to restore.
+
+    Returns:
+        A human-readable message describing the restore operation.
+    """
+    if not commit_exists(repo_path, commit_id):
+        raise ValueError(f"Commit {commit_id} does not exist.")
+
+    repo_base = Path(repo_path).resolve()
+    db_path = repo_base / VCS_DIR_NAME / "index.db"
+
+    current_snapshot = get_head_snapshot(repo_path)
+    target_snapshot = get_commit_snapshot(repo_path, commit_id)
+
+    # Restore files on disk. 
+    # If this fails, DB state is unchanged.
+    restore_working_tree(
+        repo_path,
+        target_snapshot=target_snapshot,
+        current_snapshot=current_snapshot
+    )
+
+    # Clear staging so index state doesn't conflict with restored files
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM staging")
+        conn.commit()
+
+    return f"Restored working tree to commit {commit_id}"
