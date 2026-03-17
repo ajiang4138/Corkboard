@@ -46,14 +46,12 @@ def store_blob(repo_path: str, file_hash: str, content: bytes) -> str:
     """
     Compress and store a blob object in the repository.
 
-    This function stores file content in the repository's object store using
-    its Blake2b hash as the filename. The content is compressed with zlib
-    before being written to disk. A corresponding metadata entry is also added
-    to the `blobs` table in the SQLite index database.
+    Stores file content in the repository's object store using its Blake2b hash as the filename. 
+    
+    The content is compressed with zlib then written to disk. 
+    A corresponding metadata entry is also added to the `blobs` table in the SQLite index database.
 
-    If a blob file with the same hash already exists, the file is not written
-    again. Likewise, the database insert uses `INSERT OR IGNORE` so duplicate
-    metadata rows are avoided.
+    If a blob file with the same hash already exists, the file is not written again. 
 
     Args:
         repo_path (str):
@@ -110,12 +108,10 @@ def get_blob_data(repo_path: str, file_hash: str) -> bytes:
     """
     Retrieve and decompress a blob object from the repository.
 
-    This function looks up the blob's compression type in the repository's
-    SQLite index, locates the corresponding object file in the object store,
-    and returns the original uncompressed content as bytes.
+    This function looks up the blob's compression type in the repository's database, finds the object file in the object store,
+    then returns the original uncompressed content as bytes.
 
-    At present, only blobs compressed with `zlib` are supported. If the blob
-    metadata references another compression type, the function raises an error.
+    Currently, only `zlib` compressions are supported. Other compression types raises an error.
 
     Args:
         repo_path (str):
@@ -175,14 +171,8 @@ def prune_unreferenced_blobs(repo_path: str, delete_files: bool = True) -> list[
     """
     Remove blob metadata entries that are no longer referenced by any tree entry.
 
-    This function identifies blob hashes in the `blobs` table that do not
-    appear in the `tree` table, meaning they are not associated with any stored
-    commit snapshot. These orphaned blobs are deleted from the database, and
-    optionally their corresponding object files are also removed from disk.
-
-    The pruning process uses an exclusive SQLite transaction to reduce the risk
-    of concurrent modifications while orphan detection and deletion are in
-    progress.
+    Finds blob hashes in the `blobs` table that are not in the `tree` table, so they are not associated with any stored
+    commit snapshot. These orphaned blobs are deleted from the database.
 
     Args:
         repo_path (str):
