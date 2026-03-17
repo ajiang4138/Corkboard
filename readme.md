@@ -2,6 +2,7 @@
 - Implement a `diff` read system to display in the GUI.
 - Implement branching
 - Implement data chunking for larger files.
+- Implement CLI tools
 
 # Introduction
 The purpose of Corkboard was to develop a git-like VCS that ran locally on a system, storing project history without needing to upload anything to an external server.

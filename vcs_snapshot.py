@@ -3,7 +3,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vcs_core import VCS_DIR_NAME
+from vcs_core import VCS_DIR_NAME, ensure_commit_schema
 from vcs_utils import get_blob_data, read_and_hash_file, store_blob
 
 
@@ -331,7 +331,7 @@ def reset_files(repo_path: str, file_paths: list[str]) -> list[str]:
     """
     return [reset_file(repo_path, path) for path in file_paths]
 
-def commit_staged(repo_path: str, message: str) -> str:
+def commit_staged(repo_path: str, title: str, message: str = "") -> str:
     """
     Commit the current staged snapshot as a new commit.
 
@@ -340,38 +340,43 @@ def commit_staged(repo_path: str, message: str) -> str:
 
     Args:
         repo_path: Path to the repository root.
-        message: Commit message.
+        title: Required commit title.
+        message: Optional extended commit message.
 
     Returns:
         The new commit ID.
 
     Raises:
-        ValueError: If the commit message is empty or there are no staged changes.
+        ValueError: If the commit title is empty or there are no staged changes.
     """
-    
-    if not message or not message.strip():
-        raise ValueError("Commit message cannot be empty")
-    
+    if not title or not title.strip():
+        raise ValueError("Commit title cannot be empty")
+
+    ensure_commit_schema(repo_path)
+
     repo_base = Path(repo_path).resolve()
     db_path = repo_base / VCS_DIR_NAME / "index.db"
-    
+
     head_commit_id = get_head_commit_id(repo_path)
     head_snapshot = get_head_snapshot(repo_path)
     staging_entries = get_staging_entries(repo_path)
-    
+
     if not staging_entries:
         raise ValueError("No staged changes to commit")
-    
+
     index_snapshot = build_index_snapshot(head_snapshot, staging_entries)
-    
+
     if index_snapshot == head_snapshot:
         raise ValueError("No changes to commit.")
-    
+
+    clean_title = title.strip()
+    clean_message = message.strip()
     timestamp = datetime.now(timezone.utc).isoformat()
-    
+
     commit_material = "\n".join(
         [
-            f"message: {message.strip()}",
+            f"title: {clean_title}",
+            f"message: {clean_message}",
             f"parent: {head_commit_id or ''}",
             f"timestamp: {datetime.now(timezone.utc).isoformat()}",
             *[
@@ -380,21 +385,21 @@ def commit_staged(repo_path: str, message: str) -> str:
             ],
         ]
     )
-    
+
     commit_id = hashlib.blake2b(commit_material.encode('utf-8')).hexdigest()
-    
+
     with sqlite3.connect(db_path) as conn:
         cursor = conn.cursor()
-        
+
         try:
             cursor.execute("BEGIN")
 
             cursor.execute(
                 """
-                INSERT INTO commits (id, message, timestamp, parent_id)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO commits (id, title, message, timestamp, parent_id)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (commit_id, message.strip(), timestamp, head_commit_id),
+                (commit_id, clean_title, clean_message or None, timestamp, head_commit_id),
             )
 
             tree_rows = [
@@ -417,7 +422,7 @@ def commit_staged(repo_path: str, message: str) -> str:
         except Exception:
             conn.rollback()
             raise
-        
+
     return commit_id
 
 def restore_working_tree(

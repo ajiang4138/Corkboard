@@ -6,11 +6,10 @@ def read_blob(repo_path: str, file_hash: str):
     Read a blob from the repository and print its UTF-8 text contents.
 
     This function retrieves the raw blob bytes using `get_blob_data()`,
-    attempts to decode the result as UTF-8 text, and prints the decoded
-    contents to standard output in a simple formatted block.
+    attempts to decode the result as UTF-8 text, and prints the decoded contents.
 
     This function is intended for inspection of text-based blobs. It is not
-    suitable for arbitrary binary files unless additional handling is added.
+    suitable for arbitrary binary files.
 
     Args:
         repo_path (str):

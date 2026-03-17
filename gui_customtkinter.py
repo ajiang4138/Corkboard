@@ -7,7 +7,7 @@ from typing import Optional
 
 import customtkinter as ctk
 
-from vcs_core import VCS_DIR_NAME, init_repo
+from vcs_core import VCS_DIR_NAME, ensure_commit_schema, init_repo
 from vcs_snapshot import (add_file, commit_staged, get_status, reset_file,
                           restore_commit)
 
@@ -170,20 +170,38 @@ class GitHubDesktopLikeGUI(ctk.CTk):
 
         ctk.CTkLabel(
             commit_box,
-            text="Summary",
+            text="Title",
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color="#8b949e",
         ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
 
+        self.commit_title_entry = ctk.CTkEntry(
+            commit_box,
+            height=40,
+            corner_radius=12,
+            border_width=1,
+            border_color="#30363d",
+            fg_color="#111418",
+            placeholder_text="Add me!",
+        )
+        self.commit_title_entry.grid(row=1, column=0, sticky="ew", padx=14)
+
+        ctk.CTkLabel(
+            commit_box,
+            text="Summary",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#8b949e",
+        ).grid(row=2, column=0, sticky="w", padx=14, pady=(10, 6))
+
         self.commit_message_entry = ctk.CTkTextbox(
             commit_box,
-            height=108,
+            height=84,
             corner_radius=12,
             border_width=1,
             border_color="#30363d",
             fg_color="#111418",
         )
-        self.commit_message_entry.grid(row=1, column=0, sticky="ew", padx=14)
+        self.commit_message_entry.grid(row=3, column=0, sticky="ew", padx=14)
 
         SafeCTkButton(
             commit_box,
@@ -191,7 +209,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             height=40,
             corner_radius=12,
             command=self.commit_changes,
-        ).grid(row=2, column=0, sticky="ew", padx=14, pady=(10, 14))
+        ).grid(row=4, column=0, sticky="ew", padx=14, pady=(10, 14))
 
         utility_box = ctk.CTkFrame(self.sidebar, corner_radius=16, fg_color="#20242a")
         utility_box.grid(row=5, column=0, sticky="ew", padx=18)
@@ -367,7 +385,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
         self.selection_detail.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 18))
         self.selection_detail.insert(
             "1.0",
-            "GitHub Desktop shows a diff here.\n\nFor now, this panel gives you a cleaner file-focused inspector without changing your repository logic."
+            "IMPLEMENT DIFF HERE"
         )
         self.selection_detail.configure(state="disabled")
 
@@ -451,6 +469,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
         try:
             message = init_repo(str(self.repo_path))
             messagebox.showinfo("Initialize Repository", message)
+            ensure_commit_schema(str(self.repo_path))
             self.refresh_all(clear_notify=False)
         except Exception as exc:
             messagebox.showerror("Initialize Repository", str(exc))
@@ -479,6 +498,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
                 )
             return False
 
+        ensure_commit_schema(str(self.repo_path))
         return True
 
     # -------------------------------------------------
@@ -491,7 +511,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             self.history_view.tkraise()
         else:
             self.page_title.configure(text="Changes")
-            self.page_subtitle.configure(text="Review local changes and prepare a commit.")
+            self.page_subtitle.configure(text="Review local changes and prepare a commit with a required title.")
             self.changes_view.tkraise()
 
     def on_change_scope_changed(self, value: str) -> None:
@@ -621,7 +641,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             self.selection_subtitle.configure(text="Choose a file from the list to inspect its status.")
             self.selection_detail.insert(
                 "1.0",
-                "GitHub Desktop shows a diff here.\n\nA next step would be plugging in a line diff view, but this already gives you a much closer desktop-style workflow."
+                "IMPLEMENT DIFF HERE"
             )
         else:
             change, path = row
@@ -664,9 +684,11 @@ class GitHubDesktopLikeGUI(ctk.CTk):
         if not self._repo_ready():
             return
 
+        title = self.commit_title_entry.get().strip()
         message = self.commit_message_entry.get("1.0", "end").strip()
         try:
-            commit_id = commit_staged(str(self.repo_path), message)
+            commit_id = commit_staged(str(self.repo_path), title, message)
+            self.commit_title_entry.delete(0, "end")
             self.commit_message_entry.delete("1.0", "end")
             self.selected_commit_id = commit_id
             self.refresh_all(clear_notify=False)
@@ -705,7 +727,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
 
             btn = SafeCTkButton(
                 card,
-                text=f"{commit['message']}\n{commit['short_id']}  •  {commit['timestamp']}",
+                text=f"{commit['title']}\n{commit['short_id']}  •  {commit['timestamp']}",
                 anchor="w",
                 height=62,
                 fg_color="transparent",
@@ -743,7 +765,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
 
         commit, changes = data
         parent = commit["parent_id"] or "<none>"
-        self.commit_detail_title.configure(text=f"{commit['message']}")
+        self.commit_detail_title.configure(text=f"{commit['title']}")
         self.commit_meta_label.configure(
             text=(
                 f"Commit: {commit['id'][:12]}\n"
@@ -790,9 +812,23 @@ class GitHubDesktopLikeGUI(ctk.CTk):
         assert self.repo_path is not None
         return self.repo_path / VCS_DIR_NAME / "index.db"
 
+    def _get_commit_columns(self, conn: Optional[sqlite3.Connection] = None) -> set[str]:
+        owns_connection = conn is None
+        connection = conn or sqlite3.connect(self._db_path())
+        try:
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA table_info(commits)")
+            return {row[1] for row in cursor.fetchall()}
+        finally:
+            if owns_connection:
+                connection.close()
+
     def _get_commit_history(self) -> list[dict[str, Optional[str]]]:
-        query = """
-            SELECT id, message, timestamp, parent_id
+        commit_columns = self._get_commit_columns()
+        title_expr = "title" if "title" in commit_columns else "message"
+        message_expr = "message" if "title" in commit_columns else "NULL"
+        query = f"""
+            SELECT id, {title_expr}, {message_expr}, timestamp, parent_id
             FROM commits
             ORDER BY timestamp DESC, rowid DESC
         """
@@ -802,11 +838,12 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             rows = cursor.fetchall()
 
         history = []
-        for commit_id, message, timestamp, parent_id in rows:
+        for commit_id, title, message, timestamp, parent_id in rows:
             history.append(
                 {
                     "id": commit_id,
                     "short_id": commit_id[:12],
+                    "title": title,
                     "message": message,
                     "timestamp": timestamp,
                     "parent_id": parent_id,
@@ -817,8 +854,11 @@ class GitHubDesktopLikeGUI(ctk.CTk):
     def _get_commit_by_id(self, commit_id: str) -> dict[str, Optional[str]]:
         with sqlite3.connect(self._db_path()) as conn:
             cursor = conn.cursor()
+            commit_columns = self._get_commit_columns(conn)
+            title_expr = "title" if "title" in commit_columns else "message"
+            message_expr = "message" if "title" in commit_columns else "NULL"
             cursor.execute(
-                "SELECT id, message, timestamp, parent_id FROM commits WHERE id = ?",
+                f"SELECT id, {title_expr}, {message_expr}, timestamp, parent_id FROM commits WHERE id = ?",
                 (commit_id,),
             )
             row = cursor.fetchone()
@@ -828,9 +868,10 @@ class GitHubDesktopLikeGUI(ctk.CTk):
 
         return {
             "id": row[0],
-            "message": row[1],
-            "timestamp": row[2],
-            "parent_id": row[3],
+            "title": row[1],
+            "message": row[2],
+            "timestamp": row[3],
+            "parent_id": row[4],
         }
 
     def _get_snapshot_for_commit(self, commit_id: Optional[str]) -> dict[str, str]:
