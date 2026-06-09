@@ -1,10 +1,11 @@
 import hashlib
 import sqlite3
+from difflib import unified_diff
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vcs_core import VCS_DIR_NAME, ensure_commit_schema
-from vcs_utils import get_blob_data, read_and_hash_file, store_blob
+from core import VCS_DIR_NAME, ensure_commit_schema
+from utils import get_blob_data, read_and_hash_file, store_blob
 
 
 def get_head_commit_id(repo_path: str) -> str | None:
@@ -181,6 +182,118 @@ def get_status(repo_path: str) -> dict[str, str]:
         "unstaged": unstaged,
         "untracked": untracked
     }
+
+
+def _read_working_file_bytes(repo_path: str, file_path: str) -> bytes | None:
+    repo_base = Path(repo_path).resolve()
+    target_path = repo_base / file_path
+
+    if not target_path.exists() or not target_path.is_file():
+        return None
+
+    return target_path.read_bytes()
+
+
+def _render_diff_text(
+    before_bytes: bytes | None,
+    after_bytes: bytes | None,
+    *,
+    before_label: str,
+    after_label: str,
+    file_path: str,
+) -> str:
+    if before_bytes == after_bytes:
+        return "No content changes detected."
+
+    before_bytes = before_bytes or b""
+    after_bytes = after_bytes or b""
+
+    try:
+        before_text = before_bytes.decode("utf-8")
+        after_text = after_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return (
+            f"Binary diff unavailable for {file_path}.\n"
+            f"{before_label} bytes: {len(before_bytes)}\n"
+            f"{after_label} bytes: {len(after_bytes)}\n"
+        )
+
+    diff_lines = list(
+        unified_diff(
+            before_text.splitlines(keepends=True),
+            after_text.splitlines(keepends=True),
+            fromfile=before_label,
+            tofile=after_label,
+            lineterm="",
+        )
+    )
+
+    if not diff_lines:
+        return "No content changes detected."
+
+    return "\n".join(diff_lines)
+
+
+def get_change_diff(repo_path: str, file_path: str, row_kind: str) -> str:
+    """
+    Return a unified diff for a file in the current working set.
+
+    row_kind controls which snapshots are compared:
+    - staged: HEAD vs index
+    - unstaged: index vs working tree
+    - untracked: empty vs working tree
+    """
+
+    normalized_kind = row_kind.lower()
+
+    if normalized_kind == "staged":
+        head_snapshot = get_head_snapshot(repo_path)
+        staging_entries = get_staging_entries(repo_path)
+        index_snapshot = build_index_snapshot(head_snapshot, staging_entries)
+
+        before_hash = head_snapshot.get(file_path)
+        after_hash = index_snapshot.get(file_path)
+
+        before_bytes = get_blob_data(repo_path, before_hash) if before_hash else None
+        after_bytes = get_blob_data(repo_path, after_hash) if after_hash else None
+
+        return _render_diff_text(
+            before_bytes,
+            after_bytes,
+            before_label="HEAD",
+            after_label="INDEX",
+            file_path=file_path,
+        )
+
+    if normalized_kind == "unstaged":
+        head_snapshot = get_head_snapshot(repo_path)
+        staging_entries = get_staging_entries(repo_path)
+        index_snapshot = build_index_snapshot(head_snapshot, staging_entries)
+        working_bytes = _read_working_file_bytes(repo_path, file_path)
+
+        before_hash = index_snapshot.get(file_path)
+        before_bytes = get_blob_data(repo_path, before_hash) if before_hash else None
+
+        return _render_diff_text(
+            before_bytes,
+            working_bytes,
+            before_label="INDEX",
+            after_label="WORKTREE",
+            file_path=file_path, 
+        )
+
+    if normalized_kind == "untracked":
+        working_bytes = _read_working_file_bytes(repo_path, file_path)
+
+        return _render_diff_text(
+            None,
+            working_bytes,
+            before_label="EMPTY",
+            after_label="WORKTREE",
+            file_path=file_path,
+        )
+
+    raise ValueError(f"Unsupported change row kind: {row_kind}")
     
 def get_commit_snapshot(repo_path: str, commit_id: str) -> dict[str, str]:
     """

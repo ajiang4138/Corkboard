@@ -1,4 +1,4 @@
-from vcs_utils import get_blob_data
+from utils import get_blob_data
 
 
 def read_blob(repo_path: str, file_hash: str):

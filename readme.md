@@ -1,9 +1,5 @@
-# NOTES
-- gui_basetkinter.py is severely outdated. For best results, please use gui_customtkinter.py
-    - If running on personal device, ensure that ```customtkinter``` is installed on your system.
-
 # TODO
-- Implement a `diff` read system to display in the GUI.
+- Expand the diff view with richer formatting and commit-by-commit file browsing.
 - Implement branching
 - Implement data chunking for larger files.
 - Implement CLI tools
@@ -17,39 +13,8 @@ while still allowing me to save and track my work over time.
 
 I also wanted to use this project as a way to learn a bit more about hashing and databasing.
 
-# vcs_core and vcs_inspect
-`vcs_core.py` is the file that initializes Corkboard control inside a folder. It creates the hidden Corkboard directory, the SQLite3 database, and an `objects` folder to store blobs.
-
-The created tables are:
-- `commits`: stores commit metadata, including commit ID, message, timestamp, and parent commit ID.
-- `blobs`: stores metadata for file objects, including their Blake2b hash, uncompressed size, and compression type.
-- `tree`: maps commits to file paths and blob hashes, representing the snapshot of files for each commit.
-- `staging`: stores the files currently staged for the next commit, including their path, blob hash, and status.
-
-`vcs_inspect.py` was created to read blob data that had already been stored in the repository. This was mostly a testing file, as it allowed me to verify that file contents were actually being
-stored and restored correctly.
-
-# vcs_utils
-`vcs_utils.py` contains utility functions for working with file contents and blob storage. This includes: reading and hashing files (with Blake2b), storing compressed blobs in
-the objects directory, retrieving blob contents, and pruning blobs that are no longer referenced.
-
-# vcs_snapshot
-`vcs_snapshot.py` is the file that handles the working directory, the staging area, commit snapshots, and repository comparisons.
-
-Some of the main features added in this file were:
-- reading the current HEAD commit
-- loading the snapshot of a commit from the `tree` table
-- reading staged entries from the `staging` table
-- scanning the working directory and hashing files
-- comparing committed, staged, and working versions of files
-- staging files with `add`
-- unstaging files with `reset`
-- creating new commit snapshots
-- restoring the working tree to match a previous commit
-
 # GUI Development
-After the backend was developed, I used ChatGPT (and other resources, but mostly ChatGPT) to develop a frontend for the system. I do plan on building it myself in the future, but for the moment 
-I wanted a way to interact with the backend I had created without building CLI tools.
+After the backend was developed, I used ChatGPT (and other resources, but mostly ChatGPT) to develop a frontend for the system. I do plan on building it myself in the future, but for the moment, I wanted a way to interact with the backend I had created without building CLI tools.
 
 The GUI allows the user to:
 - select a directory

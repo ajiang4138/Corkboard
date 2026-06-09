@@ -3,7 +3,7 @@ import sqlite3
 import zlib
 from pathlib import Path
 
-from vcs_core import VCS_DIR_NAME
+from core import VCS_DIR_NAME
 
 
 def read_and_hash_file(file_path: str) -> tuple[str, bytes]:

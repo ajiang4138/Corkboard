@@ -7,9 +7,9 @@ from typing import Optional
 
 import customtkinter as ctk
 
-from vcs_core import VCS_DIR_NAME, ensure_commit_schema, init_repo
-from vcs_snapshot import (add_file, commit_staged, get_status, remove_file,
-                          reset_file, restore_commit)
+from core import VCS_DIR_NAME, ensure_commit_schema, init_repo
+from snapshot import (add_file, commit_staged, get_status, remove_file,
+                          reset_file, restore_commit, get_change_diff)
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -50,7 +50,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
         self.current_change_scope = "unstaged"
         self.selected_commit_id: Optional[str] = None
         self.commit_row_map: dict[str, str] = {}
-        self.change_row_map: dict[str, tuple[str, str]] = {}
+        self.change_row_map: dict[str, tuple[str, str, str]] = {}
 
         self._build_shell()
         self._set_repo_state(None)
@@ -383,10 +383,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             fg_color="#111418",
         )
         self.selection_detail.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 18))
-        self.selection_detail.insert(
-            "1.0",
-            "IMPLEMENT DIFF HERE"
-        )
+        self.selection_detail.insert("1.0", "Select a file to inspect its diff.")
         self.selection_detail.configure(state="disabled")
 
     def _build_history_view(self) -> None:
@@ -550,9 +547,9 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             messagebox.showerror("Status", str(exc))
             return
 
-        unstaged = status["unstaged"]
-        staged = status["staged"]
-        untracked = [("new file", path) for path in status["untracked"]]
+        unstaged = [("unstaged", change, path) for change, path in status["unstaged"]]
+        staged = [("staged", change, path) for change, path in status["staged"]]
+        untracked = [("untracked", "new file", path) for path in status["untracked"]]
 
         self._update_counts(len(unstaged), len(staged), len(untracked))
 
@@ -581,7 +578,7 @@ class GitHubDesktopLikeGUI(ctk.CTk):
     # -------------------------------------------------
     # Change interactions
     # -------------------------------------------------
-    def _populate_change_list(self, rows: list[tuple[str, str]]) -> None:
+    def _populate_change_list(self, rows: list[tuple[str, str, str]]) -> None:
         for widget in self.change_list.winfo_children():
             widget.destroy()
 
@@ -596,9 +593,9 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             ).grid(row=0, column=0, sticky="ew", padx=10, pady=12)
             return
 
-        for idx, (change, path) in enumerate(rows):
+        for idx, (row_kind, change, path) in enumerate(rows):
             row_id = f"row-{idx}"
-            self.change_row_map[row_id] = (change, path)
+            self.change_row_map[row_id] = (row_kind, change, path)
 
             card = ctk.CTkFrame(self.change_list, corner_radius=12, fg_color="#161b22")
             card.grid(row=idx, column=0, sticky="ew", padx=6, pady=5)
@@ -629,33 +626,36 @@ class GitHubDesktopLikeGUI(ctk.CTk):
             button.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=8)
 
     def _select_change_row(self, row_id: str) -> None:
-        change, path = self.change_row_map[row_id]
-        self._set_selection_state((change, path))
+        row_kind, change, path = self.change_row_map[row_id]
+        self._set_selection_state((row_kind, change, path))
 
-    def _set_selection_state(self, row: Optional[tuple[str, str]]) -> None:
+    def _set_selection_state(self, row: Optional[tuple[str, str, str]]) -> None:
         self.selection_detail.configure(state="normal")
         self.selection_detail.delete("1.0", "end")
 
         if row is None:
             self.selection_title.configure(text="No file selected")
             self.selection_subtitle.configure(text="Choose a file from the list to inspect its status.")
-            self.selection_detail.insert(
-                "1.0",
-                "IMPLEMENT DIFF HERE"
-            )
+            self.selection_detail.insert("1.0", "Select a file to inspect its diff.")
         else:
-            change, path = row
+            row_kind, change, path = row
             action_text = "Unstage" if self.current_change_scope == "staged" else "Stage"
             self.selection_title.configure(text=path)
             self.selection_subtitle.configure(
-                text=f"Status: {change}  •  Scope: {self.current_change_scope.title()}"
+                text=f"Status: {change}  •  Scope: {row_kind.title()}"
             )
+            try:
+                diff_text = get_change_diff(str(self.repo_path), path, row_kind)
+            except Exception as exc:
+                diff_text = f"Unable to build diff: {exc}"
+
             self.selection_detail.insert(
                 "1.0",
                 f"File: {path}\n"
                 f"Change type: {change}\n"
-                f"Current list: {self.current_change_scope}\n\n"
+                f"Source: {row_kind}\n\n"
                 f"Available action:\n- {action_text} this file\n\n"
+                f"Diff:\n{diff_text}\n"
             )
 
         self.selection_detail.configure(state="disabled")
